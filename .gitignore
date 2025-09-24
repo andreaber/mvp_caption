@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Entornos virtuales
+.venv/
+venv/
+env/
+ENV/
+
+# Variables de entorno
+.env
+.env.*
+!.env.example
+
+# BD y artefactos locales
+app.db
+*.log
+
+# Archivos del proyecto (salidas/insumos)
+workdir/
+*.mp4
+*.srt
+
+# Editor / SO
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,194 @@
+from flask import Blueprint, request, jsonify, current_app, send_from_directory
+from pathlib import Path
+import uuid
+import time
+
+from services.assembly_ai import (
+    upload_local_file,
+    create_transcript,
+    wait_for_completion,
+    download_srt,
+)
+
+bp = Blueprint("caption", __name__)
+WORKDIR = Path("workdir")
+
+@bp.get("/ping")
+def ping():
+    return {"pong": True}
+
+@bp.post("/transcribe")
+def transcribe_endpoint():
+    if "file" not in request.files:
+        return jsonify({"error": "Falta 'file' (multipart/form-data)"}), 400
+
+    f = request.files["file"]
+    current_app.logger.info(f"[transcribe] recv file={f.filename}")
+
+    if not (f.mimetype and f.mimetype.startswith("video/")):
+        return jsonify({"error": "MIME inválido. Se espera video/*"}), 400
+
+    if not f.filename.lower().endswith(".mp4"):
+        return jsonify({"error": "Solo se acepta .mp4 en esta fase"}), 400
+
+    WORKDIR.mkdir(exist_ok=True)
+    uid = uuid.uuid4().hex[:8]
+    in_name = f"{Path(f.filename).stem}_{uid}.mp4"
+    in_path = WORKDIR / in_name
+    f.save(in_path)
+    current_app.logger.info(f"[transcribe] saved={in_name}")
+
+    try:
+        upload_url = upload_local_file(str(in_path))
+        tid = create_transcript(upload_url, language_code="es")
+        result = wait_for_completion(tid, timeout_s=300, poll_s=3)
+
+        if result.get("status") != "completed":
+            current_app.logger.warning(
+                f"[transcribe] not-completed tid={tid} status={result.get('status')}"
+            )
+            return jsonify({"error": "Transcripción no completada", "detail": result}), 502
+
+        srt_name = f"{Path(in_name).stem}.srt"
+        srt_path = WORKDIR / srt_name
+        download_srt(tid, str(srt_path))
+
+        current_app.logger.info(f"[transcribe] ok tid={tid} srt={srt_name}")
+
+        return jsonify({
+            "ok": True,
+            "input_mp4": in_name,
+            "srt_file": srt_name,
+            "transcript_id": tid
+        })
+    except Exception as e:
+        current_app.logger.exception(f"[transcribe] error for {in_name}")
+        return jsonify({"error": "Fallo en transcripción", "detail": str(e)}), 500
+
+@bp.post("/burn")
+def burn_endpoint():
+    data = request.get_json(silent=True) or {}
+    input_mp4 = data.get("input_mp4")
+    srt_file = data.get("srt_file")
+    fontsize = data.get("fontsize", 16)
+    margin_v = data.get("margin_v", 20)   # ← nuevo
+
+    current_app.logger.info(f"[burn] in={input_mp4} srt={srt_file} fontsize={fontsize} margin_v={margin_v}")
+
+    if not input_mp4 or not srt_file:
+        return jsonify({"error": "Faltan campos: input_mp4 y srt_file"}), 400
+
+    if Path(input_mp4).name != input_mp4 or Path(srt_file).name != srt_file:
+        return jsonify({"error": "Nombres de archivo inválidos"}), 400
+
+    # Validaciones
+    try:
+        fontsize = int(fontsize)
+    except Exception:
+        return jsonify({"error": "fontsize debe ser entero"}), 400
+    if not (10 <= fontsize <= 48):
+        return jsonify({"error": "fontsize fuera de rango (10–48)"}), 400
+
+    try:
+        margin_v = int(margin_v)
+    except Exception:
+        return jsonify({"error": "margin_v debe ser entero"}), 400
+    if not (0 <= margin_v <= 120):
+        return jsonify({"error": "margin_v fuera de rango (0–120)"}), 400
+
+    in_path = WORKDIR / input_mp4
+    srt_path = WORKDIR / srt_file
+    if not in_path.exists() or not srt_path.exists():
+        return jsonify({"error": "Archivo no encontrado"}), 404
+
+    try:
+        from services.burn import burn_subtitles
+        out_path = burn_subtitles(str(in_path), str(srt_path), fontsize=fontsize, margin_v=margin_v)
+        current_app.logger.info(f"[burn] ok out={Path(out_path).name}")
+        return jsonify({"ok": True, "output_mp4": Path(out_path).name})
+    except Exception as e:
+        current_app.logger.exception(f"[burn] error for in={input_mp4}")
+        return jsonify({"error": "Fallo en quemado", "detail": str(e)}), 500
+
+@bp.get("/download/<path:filename>")
+def download_endpoint(filename):
+    name = Path(filename).name          # normaliza primero
+    current_app.logger.info(f"[download] {name}")
+
+    if name != filename:
+        return jsonify({"error": "Nombre de archivo inválido"}), 400
+    if Path(name).suffix.lower() not in {".mp4", ".srt"}:
+        return jsonify({"error": "Extensión no permitida"}), 400
+
+    try:
+        return send_from_directory(WORKDIR, name, as_attachment=True)
+    except FileNotFoundError:
+        return jsonify({"error": "No encontrado"}), 404
+
+@bp.post("/cleanup")
+def cleanup_endpoint():
+    """Elimina .mp4/.srt de workdir más antiguos que older_than_min (por defecto 60)."""
+    data = request.get_json(silent=True) or {}
+    older = data.get("older_than_min", 60)
+
+    try:
+        older = int(older)
+    except Exception:
+        return jsonify({"error": "older_than_min debe ser entero"}), 400
+    if older < 1 or older > 1440:
+        return jsonify({"error": "older_than_min fuera de rango (1–1440)"}), 400
+
+    cutoff = time.time() - older * 60
+    deleted, errors = [], []
+
+    for p in WORKDIR.glob("*"):
+        if p.suffix.lower() not in {".mp4", ".srt"}:
+            continue
+        try:
+            if p.stat().st_mtime < cutoff:
+                p.unlink()
+                deleted.append(p.name)
+        except Exception as e:
+            errors.append({"file": p.name, "error": str(e)})
+
+    current_app.logger.info(f"[cleanup] older>{older}min deleted={len(deleted)} errors={len(errors)}")
+    return jsonify({"ok": True, "older_than_min": older, "deleted": deleted, "errors": errors})
+
+# endpoint de diagnóstico para AssemblyAI (sirve cuando haya problemas de red/DNS)
+@bp.get("/diagnostics/assemblyai")
+def diagnostics_assemblyai():
+    """Chequea DNS y salida HTTPS hacia api.assemblyai.com."""
+    import socket, time, requests
+
+    host = "api.assemblyai.com"
+    started = time.time()
+
+    # DNS
+    ip, dns_error = None, None
+    try:
+        ip = socket.gethostbyname(host)
+        dns_ok = True
+    except Exception as e:
+        dns_ok = False
+        dns_error = str(e)
+
+    # HTTPS (si DNS resolvió). GET a /v2/upload deberá dar 401/405, y eso ya prueba conectividad
+    http_status, https_error, https_ok = None, None, False
+    if dns_ok:
+        try:
+            r = requests.get("https://api.assemblyai.com/v2/upload", timeout=6)
+            http_status = r.status_code  # 401/405 esperado
+            https_ok = True
+        except Exception as e:
+            https_error = str(e)
+
+    payload = {
+        "dns_ok": dns_ok,
+        "resolved_ip": ip,
+        "dns_error": dns_error,
+        "https_ok": https_ok,
+        "http_status": http_status,
+        "https_error": https_error,
+        "elapsed_ms": int((time.time() - started) * 1000),
+    }
+    return jsonify(payload), (200 if dns_ok and https_ok else 503)

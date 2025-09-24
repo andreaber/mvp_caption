@@ -1,0 +1,304 @@
+{% extends "base.html" %}
+{% block title %}Caption · MVP{% endblock %}
+
+{% block content %}
+<h1 class="page-title">Caption · Generador de Subtítulos</h1>
+
+<div class="row g-4">
+  <div class="col-lg-8">
+    <div class="card shadow-sm">
+      <div class="card-body">
+        <h6 class="card-title mb-3">
+          <i class="fa-solid fa-closed-captioning me-2 text-danger"></i>
+          Subir MP4 → Generar subtítulos (SRT) → Quemar subtítulos → Descargar
+        </h6>
+
+        <form id="form-upload" class="mb-3">
+          <div class="my-3">
+            <label for="mp4file" class="form-label mt-2">Subir un archivo de video (mp4)</label>
+            <input class="form-control" type="file" id="mp4file" accept="video/mp4" required>
+            <div class="form-text text-dim mb-4">Audio claro, sin subtítulos embebidos. Límite 20 MB por archivo. 10–20s recomendado.</div>
+          </div>
+
+          <!-- Botón Generar (queda arriba) -->
+          <button id="btn-transcribe" type="submit" class="btn btn-primary btn-eq">
+            <i class="fa-solid fa-wave-square me-1 text-info"></i> Generar SRT (ES)
+          </button>
+
+          <!-- NUEVA FILA: tamaño + Quemar (debajo) -->
+          <div class="mt-3">
+            <label for="fs" class="form-label small text-dim mb-1">Tamaño de fuente de subtítulos</label>
+            <select id="fs" class="form-select w-auto" style="max-width:120px;">
+              <option>10</option>
+              <option>12</option>
+              <option>14</option>
+              <option selected>16</option>
+              <option>18</option>
+              <option>20</option>
+              <option>24</option>
+            </select>
+
+            <label for="mv" class="form-label small text-dim mb-1 mt-3">Margen inferior</label>
+            <select id="mv" class="form-select w-auto" style="max-width:120px;">
+              <option>0</option>
+              <option>10</option>
+              <option selected>20</option>
+              <option>30</option>
+              <option>40</option>
+              <option>60</option>
+            </select>
+
+            <button id="btn-burn" type="button" class="btn btn-secondary btn-eq mt-2" disabled>
+              <i class="fa-solid fa-fire me-1 text-warning"></i> Quemar subtítulos
+            </button>
+          </div>
+        </form>
+
+        <div class="alert alert-info small" id="status" style="display:none;"></div>
+
+        <div id="downloads" class="mt-3" style="display:none;">
+          <h6 class="mb-2"><i class="fa-solid fa-download me-2 text-success"></i>Descargas</h6>
+          <ul class="list-unstyled mb-0">
+            <li>SRT: <a id="link-srt" href="#" download>descargar .srt</a></li>
+            <li id="mp4-item" style="display:none;">MP4 quemado: <a id="link-mp4" href="#" download>descargar .mp4</a></li>
+          </ul>
+        </div>
+
+        <pre class="mt-3 bg-surface border-soft p-3" id="log" style="max-height:260px; overflow:auto;"></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-4">
+    <!-- Card: Notas -->
+    <div class="card shadow-sm mb-4">
+      <div class="card-body">
+        <h6 class="card-title mb-2"><i class="fa-solid fa-circle-info me-2 text-info"></i>Notas</h6>
+        <ul class="small mb-0">
+          <li>Usa AssemblyAI por REST. Sin traducción.</li>
+          <li>FFmpeg quema subtítulos (hard subs).</li>
+          <li>Los archivos se guardan en <code>workdir/</code>.</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Card: Archivos temporales -->
+    <div class="card shadow-sm">
+      <div class="card-body">
+        <h6 class="card-title mb-3"><i class="fa-solid fa-broom me-2 text-warning"></i>Archivos temporales</h6>
+        <div class="d-flex gap-2 align-items-center">
+          <select id="cleanup-threshold" class="form-select form-select-sm w-auto">
+            <option value="15">15 min</option>
+            <option value="60" selected>60 min</option>
+            <option value="180">180 min</option>
+          </select>
+          <button id="btn-cleanup" type="button" class="btn btn-secondary btn-sm">
+            Limpiar temporales
+          </button>
+        </div>
+        <div class="form-text text-dim mt-2">Elimina .mp4 y .srt antiguos de <code>workdir/ </code>para liberar espacio.</div>
+      </div>
+    </div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const MAX_BYTES = 20 * 1024 * 1024; // 20 MB
+  const $form = document.getElementById('form-upload');
+  const $file = document.getElementById('mp4file');
+  const $btnTranscribe = document.getElementById('btn-transcribe');
+  const $btnBurn = document.getElementById('btn-burn');
+  const $status = document.getElementById('status');
+  const $downloads = document.getElementById('downloads');
+  const $linkSrt = document.getElementById('link-srt');
+  const $linkMp4 = document.getElementById('link-mp4');
+  const $log = document.getElementById('log');
+  const $mp4Item = document.getElementById('mp4-item');
+  const $btnCleanup = document.getElementById('btn-cleanup');
+  const $cleanupThreshold = document.getElementById('cleanup-threshold');
+  const $fs = document.getElementById('fs');
+  const $mv = document.getElementById('mv');
+
+  let lastInputMp4 = null;
+  let lastSrtFile = null;
+  let lastBurned = null;
+
+  const log = (msg) => {
+    const ts = new Date().toLocaleTimeString();
+    $log.textContent += `[${ts}] ${msg}\n`;
+    $log.scrollTop = $log.scrollHeight;
+  };
+
+  const setStatus = (msg, kind = 'info') => {
+    const icon = {
+      info: '<i class="fa-solid fa-circle-info text-info"></i>',
+      warning: '<i class="fa-solid fa-triangle-exclamation text-warning"></i>',
+      danger: '<i class="fa-solid fa-circle-xmark text-danger"></i>',
+      success: '<i class="fa-solid fa-circle-check text-success"></i>',
+    }[kind] || '<i class="fa-solid fa-circle-info text-info"></i>';
+
+    $status.className = `alert alert-${kind} small d-flex align-items-center gap-2`;
+    $status.innerHTML = `${icon}<span class="fw-semibold">${msg}</span>`;
+    $status.style.display = 'block';
+  };
+
+  // Valida que sea video/mp4. En Windows a veces file.type viene vacío,
+  // por eso también checamos la extensión.
+  const isValidVideo = (file) => {
+    if (!file) return false;
+    const okMime = file.type ? file.type.startsWith('video/') : true;
+    const okExt = /\.mp4$/i.test(file.name);
+    return okMime && okExt;
+  };
+
+  // Validación inmediata al elegir archivo
+  $file.addEventListener('change', () => {
+    $downloads.style.display = 'none';
+    $btnBurn.disabled = true;
+    $mp4Item.style.display = 'none';
+
+    if (!$file.files.length) return;
+
+    if (!isValidVideo($file.files[0])) {
+      setStatus('Archivo inválido. Seleccioná un MP4 (video/mp4).', 'warning');
+      if ($btnTranscribe) $btnTranscribe.disabled = true;
+      try { $file.value = ''; } catch {}
+      return;
+    }
+
+    if ($file.files[0].size > MAX_BYTES) {
+      setStatus('Archivo demasiado grande. Máximo 20 MB.', 'warning');
+      if ($btnTranscribe) $btnTranscribe.disabled = true;
+      try { $file.value = ''; } catch {}
+      return;
+    }
+
+    $status.style.display = 'none';
+    if ($btnTranscribe) $btnTranscribe.disabled = false;
+  });
+
+  // Envío: revalida por si el usuario evade el change
+  $form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $downloads.style.display = 'none';
+    $btnBurn.disabled = true;
+    $mp4Item.style.display = 'none';
+    lastBurned = null;
+
+    if (!$file.files.length || !isValidVideo($file.files[0])) {
+      setStatus('Archivo inválido. Seleccioná un MP4 (video/mp4).', 'warning');
+      return;
+    }
+
+    if ($file.files[0].size > MAX_BYTES) {
+      setStatus('Archivo demasiado grande. Máximo 20 MB.', 'warning');
+      return;
+    }
+
+    const fd = new FormData();
+    fd.append('file', $file.files[0]);
+
+    try {
+      if ($btnTranscribe) $btnTranscribe.disabled = true;
+      setStatus('Enviando a /api/transcribe…');
+      log('POST /api/transcribe');
+      const r = await fetch('/api/transcribe', { method: 'POST', body: fd });
+      const data = await r.json();
+      log(JSON.stringify(data, null, 2));
+
+      if (!r.ok || !data.ok) {
+        const msg = (data && (data.error || data.detail)) ? (data.error || data.detail) : 'Falló la transcripción.';
+        setStatus(msg, r.status === 400 ? 'warning' : 'danger');
+        return;
+      }
+
+      lastInputMp4 = data.input_mp4;
+      lastSrtFile = data.srt_file;
+
+      setStatus('SRT generado. Podés quemar los subtítulos.');
+      $btnBurn.disabled = false;
+
+      $linkSrt.href = `/api/download/${encodeURIComponent(lastSrtFile)}`;
+      $downloads.style.display = 'block';
+    } catch (err) {
+      console.error(err);
+      setStatus('Error de red al transcribir.', 'danger');
+    } finally { 
+      if ($btnTranscribe) $btnTranscribe.disabled = false;
+    }
+  });
+
+  $btnBurn.addEventListener('click', async () => {
+    if (!lastInputMp4 || !lastSrtFile) return;
+
+    try {
+      setStatus('Quemando subtítulos con /api/burn…');
+      log('POST /api/burn');
+      const r = await fetch('/api/burn', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          input_mp4: lastInputMp4,
+          srt_file: lastSrtFile,
+          fontsize: parseInt($fs.value || '16', 10),
+          margin_v: parseInt($mv.value || '20', 10)
+        }),
+      });
+      const data = await r.json();
+      log(JSON.stringify(data, null, 2));
+
+      if (!r.ok || !data.ok) {
+        const msg = (data && (data.error || data.detail)) ? (data.error || data.detail) : 'Falló el quemado.';
+        setStatus(msg, r.status === 400 ? 'warning' : 'danger');
+        return;
+      }
+      lastBurned = data.output_mp4;
+      setStatus('Listo. Podés descargar el MP4 con subtítulos.');
+      $mp4Item.style.display = 'list-item';
+      $linkMp4.href = `/api/download/${encodeURIComponent(lastBurned)}`;
+      $downloads.style.display = 'block';
+    } catch (err) {
+      console.error(err);
+      setStatus('Error de red al quemar.', 'danger');
+    }
+  });
+
+  $btnCleanup.addEventListener('click', async () => {
+    const older = parseInt($cleanupThreshold.value || '60', 10);
+    if (!confirm(`¿Eliminar archivos .mp4 y .srt con ≥ ${older} minutos?`)) return;
+
+    try {
+      $btnCleanup.disabled = true;
+      setStatus('Limpiando archivos temporales…');
+      const r = await fetch('/api/cleanup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ older_than_min: older }),
+      });
+      const data = await r.json();
+      $btnCleanup.disabled = false;
+
+      if (!r.ok || !data.ok) {
+        const msg = (data && (data.error || data.detail)) ? (data.error || data.detail) : 'Falló la limpieza.';
+        setStatus(msg, r.status === 400 ? 'warning' : 'danger');
+        return;
+      }
+      const count = Array.isArray(data.deleted) ? data.deleted.length : 0;
+      setStatus(`Listo. Eliminados ${count} archivo(s) anteriores a ${older} min.`);
+      $log.textContent += JSON.stringify(data, null, 2) + '\n';
+      $log.scrollTop = $log.scrollHeight;
+    } catch (err) {
+      console.error(err);
+      $btnCleanup.disabled = false;
+      setStatus('Error de red al limpiar.', 'danger');
+    }
+  });  
+
+})();
+</script>
+
+{% endblock %}

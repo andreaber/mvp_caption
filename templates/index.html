@@ -123,6 +123,15 @@
   const $fs = document.getElementById('fs');
   const $mv = document.getElementById('mv');
 
+  // Mostrar versión en el footer
+  fetch('/health')
+    .then(r => r.json())
+    .then(d => {
+      const el = document.getElementById('app-version');
+      if (el && d && d.version) el.textContent = d.version;
+    })
+    .catch(() => {});
+
   let lastInputMp4 = null;
   let lastSrtFile = null;
   let lastBurned = null;

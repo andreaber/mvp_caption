@@ -4,11 +4,24 @@ from dotenv import load_dotenv
 from pathlib import Path
 from models import db
 from werkzeug.exceptions import RequestEntityTooLarge
+import logging
+from logging.handlers import RotatingFileHandler
 
 load_dotenv()
 
+VERSION = "v0.1.0"  # tag que publiqué en GitHub
+
 def create_app():
     app = Flask(__name__)
+
+    # logs/app.log con rotación (1 MB, 5 archivos)
+    log_dir = Path("logs"); log_dir.mkdir(exist_ok=True)
+    handler = RotatingFileHandler(log_dir / "app.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8")
+    handler.setFormatter(logging.Formatter('[%(asctime)s] %(levelname)s %(name)s: %(message)s'))
+    handler.setLevel(logging.INFO)
+    app.logger.addHandler(handler)
+    app.logger.setLevel(logging.INFO)
+
     # Máx 20 MB por subida
     app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024         # si se pasa, devuelve 413
     app.config["JSON_AS_ASCII"] = False
@@ -36,7 +49,7 @@ def create_app():
 
     @app.get("/health")
     def health():
-        return {"ok": True}
+        return {"ok": True, "version": VERSION}
     
     @app.errorhandler(RequestEntityTooLarge)
     def too_large(e):

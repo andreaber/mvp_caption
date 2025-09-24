@@ -192,3 +192,215 @@ def diagnostics_assemblyai():
         "elapsed_ms": int((time.time() - started) * 1000),
     }
     return jsonify(payload), (200 if dns_ok and https_ok else 503)
+
+# diagnóstico de FFmpeg para detectar rápido si está instalado y qué versión hay
+@bp.get("/diagnostics/ffmpeg")
+def diagnostics_ffmpeg():
+    """Verifica disponibilidad de FFmpeg y devuelve la versión."""
+    import os, shutil, subprocess, time
+    from flask import jsonify
+
+    started = time.time()
+    bin_name = os.getenv("FFMPEG_BIN", "ffmpeg")
+    resolved = shutil.which(bin_name)
+
+    if not resolved:
+        return jsonify({
+            "ffmpeg_ok": False,
+            "bin": bin_name,
+            "resolved_path": None,
+            "error": f"No se encontró '{bin_name}' en PATH"
+        }), 503
+
+    try:
+        p = subprocess.run(
+            [bin_name, "-version"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5
+        )
+        version_line = (p.stdout or "").splitlines()[0] if p.stdout else ""
+        return jsonify({
+            "ffmpeg_ok": p.returncode == 0,
+            "bin": bin_name,
+            "resolved_path": resolved,
+            "version": version_line,
+            "elapsed_ms": int((time.time() - started) * 1000)
+        }), (200 if p.returncode == 0 else 503)
+    except Exception as e:
+        return jsonify({
+            "ffmpeg_ok": False,
+            "bin": bin_name,
+            "resolved_path": resolved,
+            "error": str(e)
+        }), 503
+
+
+# /api/openapi.json — Esquema OpenAPI 3.0 estático del microservicio.
+# Contrato para integración (Swagger/clients). No incluye claves ni datos sensibles.
+# Recordatorio: actualizar info.version al publicar un nuevo tag.
+@bp.get("/openapi.json")
+def openapi_json():
+    """Esquema OpenAPI 3.0 del microservicio (contrato para integrar)."""
+    from flask import jsonify
+    spec = {
+        "openapi": "3.0.0",
+        "info": {"title": "Caption Microservice", "version": "v0.1.0"},
+        "paths": {
+            "/api/ping": {
+                "get": {
+                    "summary": "Ping",
+                    "responses": {
+                        "200": {
+                            "description": "OK",
+                            "content": {"application/json": {"schema": {
+                                "type": "object",
+                                "properties": {"pong": {"type": "boolean"}}
+                            }}}
+                        }
+                    }
+                }
+            },
+            "/api/transcribe": {
+                "post": {
+                    "summary": "Transcribir MP4 (AssemblyAI) → SRT",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "multipart/form-data": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {"file": {"type": "string", "format": "binary"}},
+                                    "required": ["file"]
+                                }
+                            }
+                        }
+                    },
+                    "responses": {
+                        "200": {"description": "SRT generado", "content": {"application/json": {"schema": {
+                            "type": "object",
+                            "properties": {
+                                "ok": {"type": "boolean"},
+                                "input_mp4": {"type": "string"},
+                                "srt_file": {"type": "string"},
+                                "transcript_id": {"type": "string"}
+                            }
+                        }}}},
+                        "400": {"description": "Solicitud inválida / MIME inválido"},
+                        "413": {"description": "Archivo > 20 MB"},
+                        "502": {"description": "Transcripción no completada"},
+                        "500": {"description": "Error interno"}
+                    }
+                }
+            },
+            "/api/burn": {
+                "post": {
+                    "summary": "Quemar SRT en MP4 (FFmpeg)",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "input_mp4": {"type": "string"},
+                                        "srt_file": {"type": "string"},
+                                        "fontsize": {"type": "integer", "minimum": 10, "maximum": 48, "default": 16},
+                                        "margin_v": {"type": "integer", "minimum": 0, "maximum": 120, "default": 20}
+                                    },
+                                    "required": ["input_mp4", "srt_file"]
+                                }
+                            }
+                        }
+                    },
+                    "responses": {
+                        "200": {"description": "MP4 quemado listo", "content": {"application/json": {"schema": {
+                            "type": "object",
+                            "properties": {"ok": {"type": "boolean"}, "output_mp4": {"type": "string"}}
+                        }}}},
+                        "400": {"description": "Validación fallida"},
+                        "404": {"description": "Archivos no encontrados"},
+                        "500": {"description": "Error ffmpeg"}
+                    }
+                }
+            },
+            "/api/download/{filename}": {
+                "get": {
+                    "summary": "Descargar .mp4 o .srt desde workdir/",
+                    "parameters": [
+                        {"name": "filename", "in": "path", "required": True, "schema": {"type": "string"}}
+                    ],
+                    "responses": {
+                        "200": {"description": "Archivo"},
+                        "400": {"description": "Nombre/Ext inválida"},
+                        "404": {"description": "No encontrado"}
+                    }
+                }
+            },
+            "/api/cleanup": {
+                "post": {
+                    "summary": "Eliminar temporales antiguos de workdir/",
+                    "requestBody": {
+                        "content": {
+                            "application/json": {"schema": {
+                                "type": "object",
+                                "properties": {"older_than_min": {"type": "integer", "default": 60, "minimum": 1, "maximum": 1440}}
+                            }}
+                        }
+                    },
+                    "responses": {"200": {"description": "OK"}, "400": {"description": "Parámetro inválido"}}
+                }
+            },
+            "/api/diagnostics/assemblyai": {
+                "get": {
+                    "summary": "Diagnóstico DNS/HTTPS a AssemblyAI",
+                    "responses": {"200": {"description": "OK"}, "503": {"description": "Fallo de red/DNS"}}
+                }
+            },
+            "/api/diagnostics/ffmpeg": {
+                "get": {
+                    "summary": "Diagnóstico de FFmpeg",
+                    "responses": {"200": {"description": "OK"}, "503": {"description": "FFmpeg no disponible"}}
+                }
+            }
+        }
+    }
+    return jsonify(spec)
+
+
+# /api/docs — Swagger UI embebido.
+# Carga el esquema desde /api/openapi.json y renderiza la documentación interactiva.
+# Usa assets por CDN (sin dependencias locales). No expone secretos.
+# Útil para pruebas manuales e integración con la Central de IAs.
+@bp.get("/docs")
+def docs():
+    """Swagger UI simple que consume /api/openapi.json."""
+    from flask import Response
+    html = """<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Caption · API Docs</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
+  <style>body{margin:0} .swagger-ui .topbar{display:none}</style>
+</head>
+<body>
+  <div id="swagger-ui"></div>
+  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script>
+    window.onload = () => {
+      SwaggerUIBundle({
+        url: "/api/openapi.json",
+        dom_id: "#swagger-ui",
+        deepLinking: true,
+        defaultModelsExpandDepth: -1,
+        docExpansion: "none",
+        layout: "BaseLayout",
+      });
+    };
+  </script>
+</body>
+</html>"""
+    return Response(html, mimetype="text/html")

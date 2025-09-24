@@ -30,6 +30,20 @@
     {% block content %}{% endblock %}
   </main>
 
+  <footer class="text-center small text-light" style="border-top:1px solid #1c7fb6; padding:14px 0 16px;">
+    Caption · microservicio — versión <span id="app-version">cargando…</span>
+  </footer>
+
+  <script>
+  fetch('/health')
+    .then(r => r.json())
+    .then(d => {
+      const el = document.getElementById('app-version');
+      if (el && d && d.version) el.textContent = d.version;
+    })
+    .catch(() => {});
+  </script>
+
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   {% block scripts %}{% endblock %}
 </body>

@@ -73,7 +73,6 @@ Invoke-RestMethod -Method POST -Uri "http://127.0.0.1:8080/api/burn" `
 > Reemplazá `<tu_archivo>` por los nombres reales que devuelve `/api/transcribe` (`input_mp4` y `srt_file`).
 
 
-
 ## Descargar archivo
 GET /api/download/<filename>
 - Permite .mp4 y .srt existentes en workdir/
@@ -98,6 +97,34 @@ Elimina .mp4/.srt antiguos de workdir/.
 GET /api/diagnostics/assemblyai
 Chequea DNS + salida HTTPS a api.assemblyai.com
 200 cuando DNS/HTTPS OK; campos: dns_ok, resolved_ip, https_ok, http_status, elapsed_ms.
+
+
+### Diagnóstico FFmpeg
+`GET /api/diagnostics/ffmpeg`  
+Verifica disponibilidad de FFmpeg y devuelve la versión.
+
+**200 OK (ejemplo)**
+{
+  "ffmpeg_ok": true,
+  "bin": "C:\\ffmpeg\\bin\\ffmpeg.exe",
+  "resolved_path": "C:\\ffmpeg\\bin\\ffmpeg.exe",
+  "version": "ffmpeg version …",
+  "elapsed_ms": 35
+}
+
+**503** si no se encuentra `FFMPEG_BIN` en PATH o falla `ffmpeg -version`.
+
+> Nota: podés fijar la ruta con `FFMPEG_BIN` en `.env`
+
+
+### OpenAPI (contrato)
+GET /api/openapi.json  
+Devuelve el esquema OpenAPI 3.0 del microservicio (sin secretos).
+
+### API Docs (Swagger UI)
+GET /api/docs  
+Documentación interactiva basada en /api/openapi.json.
+Ejemplo: curl http://127.0.0.1:8080/api/openapi.json
 
 
 ## CORS

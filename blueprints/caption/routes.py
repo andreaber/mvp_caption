@@ -3,7 +3,8 @@ from pathlib import Path
 import uuid
 import time
 
-from services.assembly_ai import (
+# TEMPORALMENTE usando mock para testing
+from services.assembly_ai_mock import (
     upload_local_file,
     create_transcript,
     wait_for_completion,
